@@ -1,0 +1,15 @@
+# Secrets: NEVER commit these
+.env
+
+# Compiled programs
+*.exe
+/bin/
+/tmp/
+
+# Editor folders
+.vscode/
+.idea/
+
+# Operating system files
+.DS_Store
+Thumbs.db
