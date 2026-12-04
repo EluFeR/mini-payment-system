@@ -67,6 +67,9 @@ The system uses fake money only. It does not connect to real banks, payment netw
 - Transfer statuses are COMPLETED and FAILED.
 - Only completed transfers create ledger postings.
 - Failed attempts do not change wallet balances or create ledger postings.
+- The sender is always the caller's own wallet (taken from the token). The request only names the receiver.
+- Rejected attempts are not stored in the transfers table. They are recorded in audit_events with outcome FAILED:<CODE>, with no balance or ledger change.
+- A transfer to the system wallet is answered with NOT_FOUND.
 
 ## 8. Atomicity and Concurrency
 
