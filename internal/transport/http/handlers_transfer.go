@@ -6,6 +6,7 @@ import (
 
 	"github.com/EluFeR/mini-payment-system/internal/app/transfer"
 	"github.com/EluFeR/mini-payment-system/internal/domain"
+	"github.com/EluFeR/mini-payment-system/internal/transport/http/middleware"
 	"github.com/EluFeR/mini-payment-system/internal/transport/http/response"
 )
 
@@ -17,6 +18,43 @@ func NewTransferHandler(svc *transfer.Service) *TransferHandler {
 	return &TransferHandler{svc: svc}
 }
 
+// Create: POST /api/v1/transfers. The handler only translates, the rules are elsewhere.
+func (h *TransferHandler) Create(w http.ResponseWriter, r *http.Request) {
+	userID, ok := currentUser(w, r)
+	if !ok {
+		return
+	}
+
+	var req createTransferRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		response.Error(w, r, err)
+		return
+	}
+
+	t, err := h.svc.Create(r.Context(), userID, req.ReceiverWalletID, req.AmountMinor,
+		req.Currency, middleware.RequestIDFromContext(r.Context()))
+	if err != nil {
+		response.Error(w, r, err)
+		return
+	}
+	response.JSON(w, http.StatusCreated, toTransferDTO(t))
+}
+
+// Get: GET /api/v1/transfers/{id}
+func (h *TransferHandler) Get(w http.ResponseWriter, r *http.Request) {
+	userID, ok := currentUser(w, r)
+	if !ok {
+		return
+	}
+	t, err := h.svc.GetByID(r.Context(), userID, r.PathValue("id"))
+	if err != nil {
+		response.Error(w, r, err)
+		return
+	}
+	response.JSON(w, http.StatusOK, toTransferDTO(t))
+}
+
+// List: GET /api/v1/transfers (unchanged from Day 3)
 func (h *TransferHandler) List(w http.ResponseWriter, r *http.Request) {
 	userID, ok := currentUser(w, r)
 	if !ok {

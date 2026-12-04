@@ -52,3 +52,33 @@ func toTransferItemDTO(t domain.Transfer) transferItemDTO {
 		CreatedAt:   t.CreatedAt.UTC(),
 	}
 }
+type createTransferRequest struct {
+	ReceiverWalletID string `json:"receiver_wallet_id"`
+	AmountMinor      int64  `json:"amount_minor"`
+	Currency         string `json:"currency"`
+}
+
+// transferDTO is the full shape returned by "create" and "get one".
+type transferDTO struct {
+	ID               string    `json:"id"`
+	Reference        string    `json:"reference"`
+	SenderWalletID   string    `json:"sender_wallet_id"`
+	ReceiverWalletID string    `json:"receiver_wallet_id"`
+	AmountMinor      int64     `json:"amount_minor"`
+	Currency         string    `json:"currency"`
+	Status           string    `json:"status"`
+	CreatedAt        time.Time `json:"created_at"`
+}
+
+func toTransferDTO(t domain.Transfer) transferDTO {
+	return transferDTO{
+		ID:               t.ID,
+		Reference:        t.Reference,
+		SenderWalletID:   t.SenderWalletID,
+		ReceiverWalletID: t.ReceiverWalletID,
+		AmountMinor:      t.AmountMinor,
+		Currency:         t.Currency,
+		Status:           t.Status,
+		CreatedAt:        t.CreatedAt.UTC(),
+	}
+}

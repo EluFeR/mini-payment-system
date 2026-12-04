@@ -29,6 +29,8 @@ func NewRouter(h Handlers, verifier middleware.TokenVerifier, devFunding bool) h
 	mux.Handle("GET /api/v1/wallets", requireAuth(http.HandlerFunc(h.Wallet.List)))
 	mux.Handle("GET /api/v1/wallets/{id}/balance", requireAuth(http.HandlerFunc(h.Wallet.Balance)))
 	mux.Handle("GET /api/v1/transfers", requireAuth(http.HandlerFunc(h.Transfer.List)))
+	mux.Handle("POST /api/v1/transfers", requireAuth(http.HandlerFunc(h.Transfer.Create)))
+	mux.Handle("GET /api/v1/transfers/{id}", requireAuth(http.HandlerFunc(h.Transfer.Get)))
 
 	// Fake money: ONLY exists in development
 	if devFunding {

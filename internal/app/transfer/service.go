@@ -2,6 +2,9 @@ package transfer
 
 import (
 	"context"
+	"errors"
+	"log/slog"
+	"strings"
 
 	"github.com/EluFeR/mini-payment-system/internal/domain"
 )
@@ -11,8 +14,12 @@ const (
 	MaxLimit     = 100
 )
 
+// Repository lists what this service needs from the database.
 type Repository interface {
 	ListForUser(ctx context.Context, userID string, cursor *domain.TransferCursor, limit int) ([]domain.Transfer, error)
+	Create(ctx context.Context, userID, receiverWalletID string, amount domain.Money, currency, requestID string) (domain.Transfer, error)
+	GetByID(ctx context.Context, id string) (domain.Transfer, error)
+	RecordFailure(ctx context.Context, userID, code, requestID string) error
 }
 
 type Service struct {
@@ -21,6 +28,59 @@ type Service struct {
 
 func NewService(repo Repository) *Service {
 	return &Service{repo: repo}
+}
+
+// Create validates the input, moves the money, and records failures.
+func (s *Service) Create(ctx context.Context, userID, receiverWalletID string, amountMinor int64, currency, requestID string) (domain.Transfer, error) {
+	t, err := s.create(ctx, userID, receiverWalletID, amountMinor, currency, requestID)
+	if err != nil {
+		// Only expected business errors are recorded (not crashes)
+		var de *domain.Error
+		if errors.As(err, &de) {
+			if rerr := s.repo.RecordFailure(ctx, userID, de.Code, requestID); rerr != nil {
+				slog.Warn("could not record failed transfer", "request_id", requestID, "error", rerr)
+			}
+		}
+		return domain.Transfer{}, err
+	}
+	return t, nil
+}
+
+func (s *Service) create(ctx context.Context, userID, receiverWalletID string, amountMinor int64, currency, requestID string) (domain.Transfer, error) {
+	receiverWalletID = strings.ToLower(strings.TrimSpace(receiverWalletID))
+	if err := domain.ValidateUUID(receiverWalletID); err != nil {
+		return domain.Transfer{}, domain.NewValidationError("receiver_wallet_id is not a valid UUID")
+	}
+
+	amount, err := domain.NewMoney(amountMinor)
+	if err != nil {
+		return domain.Transfer{}, err
+	}
+
+	currency = strings.ToUpper(strings.TrimSpace(currency))
+	if currency == "" {
+		return domain.Transfer{}, domain.NewValidationError("currency is required")
+	}
+
+	return s.repo.Create(ctx, userID, receiverWalletID, amount, currency, requestID)
+}
+
+// GetByID returns a transfer, but ONLY to the sender or the receiver.
+func (s *Service) GetByID(ctx context.Context, userID, id string) (domain.Transfer, error) {
+	id = strings.ToLower(strings.TrimSpace(id))
+	if err := domain.ValidateUUID(id); err != nil {
+		return domain.Transfer{}, err
+	}
+	t, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return domain.Transfer{}, err
+	}
+	direction, ok := t.DirectionFor(userID)
+	if !ok {
+		return domain.Transfer{}, domain.ErrForbidden
+	}
+	t.Direction = direction
+	return t, nil
 }
 
 // Page is one page of history. NextCursor is empty when there are no more pages.
