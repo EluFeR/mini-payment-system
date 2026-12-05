@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -29,21 +30,90 @@ func newReference() string {
 	return "TRF-" + time.Now().UTC().Format("20060102") + "-" + strings.ToUpper(hex.EncodeToString(b))
 }
 
+// storedTransfer is the saved copy of the answer, kept in idempotency_records.
+// A replay returns exactly this.
+type storedTransfer struct {
+	ID               string    `json:"id"`
+	Reference        string    `json:"reference"`
+	SenderWalletID   string    `json:"sender_wallet_id"`
+	ReceiverWalletID string    `json:"receiver_wallet_id"`
+	AmountMinor      int64     `json:"amount_minor"`
+	Currency         string    `json:"currency"`
+	Status           string    `json:"status"`
+	CreatedAt        time.Time `json:"created_at"`
+}
+
+func (s storedTransfer) toDomain() domain.Transfer {
+	return domain.Transfer{
+		ID:               s.ID,
+		Reference:        s.Reference,
+		SenderWalletID:   s.SenderWalletID,
+		ReceiverWalletID: s.ReceiverWalletID,
+		AmountMinor:      s.AmountMinor,
+		Currency:         s.Currency,
+		Status:           s.Status,
+		CreatedAt:        s.CreatedAt,
+		Direction:        domain.DirectionSent,
+	}
+}
+
 // Create moves money from the user's own wallet to the receiver wallet.
 // EVERYTHING below happens in ONE database transaction. If any step fails,
-// the deferred Rollback cancels all of it and no money moves.
-func (r *TransferRepo) Create(ctx context.Context, userID, receiverWalletID string, amount domain.Money, currency, requestID string) (domain.Transfer, error) {
+// the deferred Rollback cancels all of it, including the idempotency record.
+//
+// The returned bool is "replayed": true means this was a repeat of an earlier
+// request and NO new money moved.
+func (r *TransferRepo) Create(ctx context.Context, userID, receiverWalletID string, amount domain.Money,
+	currency, requestID, idempotencyKey, requestHash string) (domain.Transfer, bool, error) {
+
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return domain.Transfer{}, err
+		return domain.Transfer{}, false, err
 	}
 	defer tx.Rollback(ctx) // does nothing after a successful Commit
+
+	// STEP 0: idempotency. Try to claim the key.
+	// UNIQUE (user_id, idempotency_key) in PostgreSQL decides who is first.
+	// If another request is claiming the same key right now, PostgreSQL makes us
+	// WAIT here until that request commits or cancels.
+	var recordID string
+	err = tx.QueryRow(ctx,
+		`INSERT INTO idempotency_records (user_id, idempotency_key, request_hash)
+		 VALUES ($1::uuid, $2, $3)
+		 ON CONFLICT (user_id, idempotency_key) DO NOTHING
+		 RETURNING id::text`,
+		userID, idempotencyKey, requestHash).Scan(&recordID)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		// The key already existed. Is this the same request, or a different one?
+		var storedHash string
+		var body []byte
+		err = tx.QueryRow(ctx,
+			`SELECT request_hash, response_body
+			 FROM idempotency_records
+			 WHERE user_id = $1::uuid AND idempotency_key = $2`,
+			userID, idempotencyKey).Scan(&storedHash, &body)
+		if err != nil {
+			return domain.Transfer{}, false, err
+		}
+		if storedHash != requestHash {
+			return domain.Transfer{}, false, domain.ErrIdempotencyConflict
+		}
+		var saved storedTransfer
+		if len(body) == 0 || json.Unmarshal(body, &saved) != nil {
+			return domain.Transfer{}, false, errors.New("idempotency record has no saved result")
+		}
+		return saved.toDomain(), true, nil // replay: nothing changes
+	}
+	if err != nil {
+		return domain.Transfer{}, false, err
+	}
 
 	// STEP 1: lock both wallets.
 	// "ORDER BY id" = always lock in the same order, so two opposite transfers
 	// (A to B and B to A at the same time) cannot deadlock.
-	// Any other request that wants these wallets waits here until we commit.
-	// After the wait, PostgreSQL gives it the FRESH balance.
+	// Any other request that wants these wallets waits here until we commit,
+	// and then sees the FRESH balance.
 	rows, err := tx.Query(ctx,
 		`SELECT `+walletColumns+` FROM wallets
 		 WHERE user_id = $1::uuid OR id = $2::uuid
@@ -51,7 +121,7 @@ func (r *TransferRepo) Create(ctx context.Context, userID, receiverWalletID stri
 		 FOR UPDATE`,
 		userID, receiverWalletID)
 	if err != nil {
-		return domain.Transfer{}, err
+		return domain.Transfer{}, false, err
 	}
 
 	var sender, receiver domain.Wallet
@@ -60,7 +130,7 @@ func (r *TransferRepo) Create(ctx context.Context, userID, receiverWalletID stri
 		var w domain.Wallet
 		if err := scanWallet(rows, &w); err != nil {
 			rows.Close()
-			return domain.Transfer{}, err
+			return domain.Transfer{}, false, err
 		}
 		if w.UserID == userID {
 			sender = w
@@ -73,15 +143,15 @@ func (r *TransferRepo) Create(ctx context.Context, userID, receiverWalletID stri
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return domain.Transfer{}, err
+		return domain.Transfer{}, false, err
 	}
 	if !haveSender || !haveReceiver {
-		return domain.Transfer{}, domain.ErrNotFound
+		return domain.Transfer{}, false, domain.ErrNotFound
 	}
 
 	// STEP 2: apply the money rules (they live in the domain layer)
 	if err := domain.CheckTransfer(sender, receiver, amount, currency); err != nil {
-		return domain.Transfer{}, err
+		return domain.Transfer{}, false, err
 	}
 
 	// STEP 3: the two ledger entries must balance (-X and +X = 0)
@@ -90,7 +160,7 @@ func (r *TransferRepo) Create(ctx context.Context, userID, receiverWalletID stri
 		{WalletID: receiver.ID, AmountMinor: amount.Minor(), Currency: sender.Currency},
 	}
 	if err := domain.ValidateBalanced(entries); err != nil {
-		return domain.Transfer{}, err
+		return domain.Transfer{}, false, err
 	}
 
 	// STEP 4: insert the transfer
@@ -112,7 +182,7 @@ func (r *TransferRepo) Create(ctx context.Context, userID, receiverWalletID stri
 		t.Reference, t.SenderWalletID, t.ReceiverWalletID, t.AmountMinor, t.Currency, t.Status,
 	).Scan(&t.ID, &t.CreatedAt)
 	if err != nil {
-		return domain.Transfer{}, err
+		return domain.Transfer{}, false, err
 	}
 
 	// STEP 5: the ledger transaction, linked to the transfer
@@ -122,22 +192,22 @@ func (r *TransferRepo) Create(ctx context.Context, userID, receiverWalletID stri
 		t.ID,
 	).Scan(&ledgerTxID)
 	if err != nil {
-		return domain.Transfer{}, err
+		return domain.Transfer{}, false, err
 	}
 
 	// STEP 6: write each entry and change each balance
-	// (the table also has a CHECK that refuses a negative user balance: a second safety net)
+	// (the wallets table also has a CHECK that refuses a negative user balance: a second safety net)
 	for _, e := range entries {
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO ledger_entries (ledger_transaction_id, wallet_id, amount_minor, currency)
 			 VALUES ($1::uuid, $2::uuid, $3, $4)`,
 			ledgerTxID, e.WalletID, e.AmountMinor, e.Currency); err != nil {
-			return domain.Transfer{}, err
+			return domain.Transfer{}, false, err
 		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE wallets SET balance_minor = balance_minor + $2 WHERE id = $1::uuid`,
 			e.WalletID, e.AmountMinor); err != nil {
-			return domain.Transfer{}, err
+			return domain.Transfer{}, false, err
 		}
 	}
 
@@ -146,14 +216,31 @@ func (r *TransferRepo) Create(ctx context.Context, userID, receiverWalletID stri
 		`INSERT INTO audit_events (actor_user_id, action, reference, outcome, request_id)
 		 VALUES ($1::uuid, 'TRANSFER_CREATE', $2, 'SUCCESS', $3)`,
 		userID, t.Reference, requestID); err != nil {
-		return domain.Transfer{}, err
+		return domain.Transfer{}, false, err
 	}
 
-	// STEP 8: save everything for real
-	if err := tx.Commit(ctx); err != nil {
-		return domain.Transfer{}, err
+	// STEP 8: save the answer in the idempotency record (same transaction)
+	saved, err := json.Marshal(storedTransfer{
+		ID: t.ID, Reference: t.Reference, SenderWalletID: t.SenderWalletID,
+		ReceiverWalletID: t.ReceiverWalletID, AmountMinor: t.AmountMinor,
+		Currency: t.Currency, Status: t.Status, CreatedAt: t.CreatedAt.UTC(),
+	})
+	if err != nil {
+		return domain.Transfer{}, false, err
 	}
-	return t, nil
+	if _, err := tx.Exec(ctx,
+		`UPDATE idempotency_records
+		 SET response_status = 201, response_body = $2::jsonb
+		 WHERE id = $1::uuid`,
+		recordID, string(saved)); err != nil {
+		return domain.Transfer{}, false, err
+	}
+
+	// STEP 9: save everything for real
+	if err := tx.Commit(ctx); err != nil {
+		return domain.Transfer{}, false, err
+	}
+	return t, false, nil
 }
 
 // RecordFailure writes a rejected attempt to the audit table.

@@ -2,18 +2,21 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"time"
 )
 
 type Config struct {
-	Env             string
-	Port            string
-	DatabaseURL     string
-	JWTSecret       string
-	JWTExpiry       time.Duration
-	DefaultCurrency string
+	Env                    string
+	Port                   string
+	DatabaseURL            string
+	JWTSecret              string
+	JWTExpiry              time.Duration
+	DefaultCurrency        string
+	RateLimitPerMinute     int // all requests, per IP address
+	AuthRateLimitPerMinute int // register and login only, per IP address
 }
 
 // Load reads settings from environment variables (your .env file).
@@ -33,13 +36,28 @@ func Load() (Config, error) {
 		return Config{}, errors.New("JWT_SECRET is required and must be at least 16 characters")
 	}
 
-	minutes, err := strconv.Atoi(getenv("JWT_EXPIRY_MINUTES", "15"))
-	if err != nil || minutes <= 0 {
-		return Config{}, errors.New("JWT_EXPIRY_MINUTES must be a positive number")
+	minutes, err := positiveInt("JWT_EXPIRY_MINUTES", 15)
+	if err != nil {
+		return Config{}, err
 	}
 	cfg.JWTExpiry = time.Duration(minutes) * time.Minute
 
+	if cfg.RateLimitPerMinute, err = positiveInt("RATE_LIMIT_PER_MINUTE", 120); err != nil {
+		return Config{}, err
+	}
+	if cfg.AuthRateLimitPerMinute, err = positiveInt("AUTH_RATE_LIMIT_PER_MINUTE", 20); err != nil {
+		return Config{}, err
+	}
+
 	return cfg, nil
+}
+
+func positiveInt(key string, fallback int) (int, error) {
+	n, err := strconv.Atoi(getenv(key, strconv.Itoa(fallback)))
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("%s must be a positive number", key)
+	}
+	return n, nil
 }
 
 func getenv(key, fallback string) string {

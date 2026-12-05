@@ -21,6 +21,7 @@ var (
 	ErrSelfTransfer         = &Error{"SELF_TRANSFER_NOT_ALLOWED", "You cannot send money to the same wallet"}
 	ErrIdempotencyConflict  = &Error{"IDEMPOTENCY_CONFLICT", "This key was already used with a different request"}
 	ErrIdempotencyKeyNeeded = &Error{"IDEMPOTENCY_KEY_REQUIRED", "The Idempotency-Key header is required"}
+	ErrRateLimited          = &Error{"RATE_LIMITED", "Too many requests, please try again later"}
 )
 
 // NewValidationError makes a VALIDATION_ERROR with a custom message.

@@ -17,7 +17,8 @@ const (
 // Repository lists what this service needs from the database.
 type Repository interface {
 	ListForUser(ctx context.Context, userID string, cursor *domain.TransferCursor, limit int) ([]domain.Transfer, error)
-	Create(ctx context.Context, userID, receiverWalletID string, amount domain.Money, currency, requestID string) (domain.Transfer, error)
+	Create(ctx context.Context, userID, receiverWalletID string, amount domain.Money,
+		currency, requestID, idempotencyKey, requestHash string) (domain.Transfer, bool, error)
 	GetByID(ctx context.Context, id string) (domain.Transfer, error)
 	RecordFailure(ctx context.Context, userID, code, requestID string) error
 }
@@ -30,9 +31,12 @@ func NewService(repo Repository) *Service {
 	return &Service{repo: repo}
 }
 
-// Create validates the input, moves the money, and records failures.
-func (s *Service) Create(ctx context.Context, userID, receiverWalletID string, amountMinor int64, currency, requestID string) (domain.Transfer, error) {
-	t, err := s.create(ctx, userID, receiverWalletID, amountMinor, currency, requestID)
+// Create validates the input, moves the money (once!), and records failures.
+// The bool result is true when this was a replay of an earlier request.
+func (s *Service) Create(ctx context.Context, userID, receiverWalletID string, amountMinor int64,
+	currency, idempotencyKey, requestID string) (domain.Transfer, bool, error) {
+
+	t, replayed, err := s.create(ctx, userID, receiverWalletID, amountMinor, currency, idempotencyKey, requestID)
 	if err != nil {
 		// Only expected business errors are recorded (not crashes)
 		var de *domain.Error
@@ -41,28 +45,35 @@ func (s *Service) Create(ctx context.Context, userID, receiverWalletID string, a
 				slog.Warn("could not record failed transfer", "request_id", requestID, "error", rerr)
 			}
 		}
-		return domain.Transfer{}, err
+		return domain.Transfer{}, false, err
 	}
-	return t, nil
+	return t, replayed, nil
 }
 
-func (s *Service) create(ctx context.Context, userID, receiverWalletID string, amountMinor int64, currency, requestID string) (domain.Transfer, error) {
+func (s *Service) create(ctx context.Context, userID, receiverWalletID string, amountMinor int64,
+	currency, idempotencyKey, requestID string) (domain.Transfer, bool, error) {
+
+	if err := validateIdempotencyKey(idempotencyKey); err != nil {
+		return domain.Transfer{}, false, err
+	}
+
 	receiverWalletID = strings.ToLower(strings.TrimSpace(receiverWalletID))
 	if err := domain.ValidateUUID(receiverWalletID); err != nil {
-		return domain.Transfer{}, domain.NewValidationError("receiver_wallet_id is not a valid UUID")
+		return domain.Transfer{}, false, domain.NewValidationError("receiver_wallet_id is not a valid UUID")
 	}
 
 	amount, err := domain.NewMoney(amountMinor)
 	if err != nil {
-		return domain.Transfer{}, err
+		return domain.Transfer{}, false, err
 	}
 
 	currency = strings.ToUpper(strings.TrimSpace(currency))
 	if currency == "" {
-		return domain.Transfer{}, domain.NewValidationError("currency is required")
+		return domain.Transfer{}, false, domain.NewValidationError("currency is required")
 	}
 
-	return s.repo.Create(ctx, userID, receiverWalletID, amount, currency, requestID)
+	hash := hashRequest(receiverWalletID, amount.Minor(), currency)
+	return s.repo.Create(ctx, userID, receiverWalletID, amount, currency, requestID, idempotencyKey, hash)
 }
 
 // GetByID returns a transfer, but ONLY to the sender or the receiver.
