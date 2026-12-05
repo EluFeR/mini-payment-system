@@ -16,6 +16,7 @@ import (
 	"github.com/EluFeR/mini-payment-system/internal/observability"
 	"github.com/EluFeR/mini-payment-system/internal/repository/postgres"
 	httptransport "github.com/EluFeR/mini-payment-system/internal/transport/http"
+	"github.com/EluFeR/mini-payment-system/internal/transport/http/middleware"
 )
 
 func main() {
@@ -54,12 +55,20 @@ func main() {
 		Transfer: httptransport.NewTransferHandler(transferService),
 		Health:   httptransport.NewHealthHandler(pool),
 	}
-	router := httptransport.NewRouter(handlers, tokens, devFunding)
+	limits := httptransport.Limiters{
+		General: middleware.NewRateLimiter(cfg.RateLimitPerMinute, time.Minute),
+		Auth:    middleware.NewRateLimiter(cfg.AuthRateLimitPerMinute, time.Minute),
+	}
+	router := httptransport.NewRouter(handlers, tokens, devFunding, limits)
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 16, // 64 KB of headers at most
 	}
 
 	slog.Info("server starting", "port", cfg.Port, "env", cfg.Env, "dev_funding", devFunding)
@@ -67,4 +76,4 @@ func main() {
 		slog.Error("server stopped", "error", err)
 		os.Exit(1)
 	}
-}  
+}

@@ -31,15 +31,18 @@ func (h *TransferHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	t, err := h.svc.Create(r.Context(), userID, req.ReceiverWalletID, req.AmountMinor,
-		req.Currency, middleware.RequestIDFromContext(r.Context()))
+	t, replayed, err := h.svc.Create(r.Context(), userID, req.ReceiverWalletID, req.AmountMinor,
+		req.Currency, r.Header.Get("Idempotency-Key"), middleware.RequestIDFromContext(r.Context()))
 	if err != nil {
 		response.Error(w, r, err)
 		return
 	}
+
+	if replayed {
+		w.Header().Set("Idempotent-Replayed", "true") // tells the caller: this is the saved answer
+	}
 	response.JSON(w, http.StatusCreated, toTransferDTO(t))
 }
-
 // Get: GET /api/v1/transfers/{id}
 func (h *TransferHandler) Get(w http.ResponseWriter, r *http.Request) {
 	userID, ok := currentUser(w, r)

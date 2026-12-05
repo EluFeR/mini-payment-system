@@ -14,15 +14,21 @@ type Handlers struct {
 	Health   *HealthHandler
 }
 
-func NewRouter(h Handlers, verifier middleware.TokenVerifier, devFunding bool) http.Handler {
+// Limiters groups the two rate limiters.
+type Limiters struct {
+	General *middleware.RateLimiter // every request
+	Auth    *middleware.RateLimiter // register and login only (stops password guessing)
+}
+
+func NewRouter(h Handlers, verifier middleware.TokenVerifier, devFunding bool, limits Limiters) http.Handler {
 	mux := http.NewServeMux()
 	requireAuth := middleware.Auth(verifier)
 
 	// Public
 	mux.HandleFunc("GET /healthz", h.Health.Healthz)
 	mux.HandleFunc("GET /readyz", h.Health.Readyz)
-	mux.HandleFunc("POST /api/v1/auth/register", h.Auth.Register)
-	mux.HandleFunc("POST /api/v1/auth/login", h.Auth.Login)
+	mux.Handle("POST /api/v1/auth/register", limits.Auth.Middleware(http.HandlerFunc(h.Auth.Register)))
+	mux.Handle("POST /api/v1/auth/login", limits.Auth.Middleware(http.HandlerFunc(h.Auth.Login)))
 
 	// Protected: the guard runs first
 	mux.Handle("GET /api/v1/me", requireAuth(http.HandlerFunc(h.Auth.Me)))
@@ -37,6 +43,6 @@ func NewRouter(h Handlers, verifier middleware.TokenVerifier, devFunding bool) h
 		mux.Handle("POST /api/v1/dev/fund", requireAuth(http.HandlerFunc(h.Wallet.Fund)))
 	}
 
-	// Outermost runs first: RequestID -> Logging -> Recover -> your routes
-	return middleware.RequestID(middleware.Logging(middleware.Recover(mux)))
+	// Outermost runs first: RequestID -> Logging -> RateLimit -> Recover -> your routes
+	return middleware.RequestID(middleware.Logging(limits.General.Middleware(middleware.Recover(mux))))
 }
