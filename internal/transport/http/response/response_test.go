@@ -55,4 +55,13 @@ func TestUnknownErrorsDoNotLeakDetails(t *testing.T) {
 	rec := httptest.NewRecorder()
 	Error(rec, httptest.NewRequest(http.MethodGet, "/", nil), errors.New("password=SuperSecret db host 10.0.0.5"))
 
-	if rec.Code != http.StatusInternalServerError
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("want 500, got %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "SuperSecret") || strings.Contains(rec.Body.String(), "10.0.0.5") {
+		t.Errorf("private details leaked: %s", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "INTERNAL_ERROR") {
+		t.Errorf("expected INTERNAL_ERROR, got %s", rec.Body.String())
+	}
+}
