@@ -87,6 +87,12 @@ The system uses fake money only. It does not connect to real banks, payment netw
 - Repeating the same key with the same request returns the original result without transferring money again.
 - Reusing the same key with a different request payload returns a conflict.
 - PostgreSQL enforces uniqueness within the user's scope.
+- The key is claimed as the FIRST step inside the transfer transaction, using INSERT ... ON CONFLICT DO NOTHING on UNIQUE (user_id, idempotency_key).
+- Two identical requests at the same moment: the second waits for the first, then receives the saved answer.
+- The request fingerprint is SHA-256 of receiver wallet, amount and currency.
+- Only successful transfers save the key. A rejected attempt moved no money, so retrying it is safe.
+- The saved answer is committed in the same transaction as the money movement.
+- A replay returns the original answer with status 201 and the header Idempotent-Replayed: true.
 
 ## 10. Failed Transfers and Errors
 
@@ -134,3 +140,13 @@ Database errors must roll back the database transaction.
 5. Repeated transfer requests must not cause duplicate payments.
 6. Posted ledger entries must not be modified or deleted.
 7. All financial operations must be traceable.
+## 14. Ledger protection
+- Database triggers refuse UPDATE, DELETE and TRUNCATE on ledger_transactions and ledger_entries.
+- Corrections must be new reversal transactions.
+
+## 15. Rate limiting and limits
+- In-memory limiter per IP address (the real connection address, not X-Forwarded-For, which can be faked).
+- 120 requests per minute for everything, 20 per minute for register and login.
+- Set with RATE_LIMIT_PER_MINUTE and AUTH_RATE_LIMIT_PER_MINUTE.
+- Request body limit: 1 MB. Server timeouts are set.
+- Limitation: counters live in one program's memory. Several servers would need shared counters (for example Redis).

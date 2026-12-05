@@ -192,3 +192,7 @@ Response `503`: `{ "status": "database_unavailable" }`
 - Rate limiting is applied per user or IP (a limit is chosen on Day 5).
 - Limitation: this is a simulation, with no real KYC, fraud checks or
   refresh tokens.
+  ## 11. Rate limiting and limits
+- Over the limit: `429 RATE_LIMITED` with a `Retry-After` header (seconds).
+- Register and login: 20 requests per minute per IP. Everything else: 120 per minute per IP.
+- Request body: 1 MB maximum.
