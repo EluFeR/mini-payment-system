@@ -1,0 +1,168 @@
+{
+  "info": {
+    "name": "Mini Payment API (simulation)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [{ "key": "baseUrl", "value": "http://localhost:8080" }],
+  "item": [
+    {
+      "name": "01 Health",
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('200', () => pm.response.to.have.status(200));"] } }],
+      "request": { "method": "GET", "url": "{{baseUrl}}/healthz" }
+    },
+    {
+      "name": "02 Register Abel",
+      "event": [
+        { "listen": "prerequest", "script": { "type": "text/javascript", "exec": ["pm.collectionVariables.set('runId', Date.now());"] } },
+        { "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('201', () => pm.response.to.have.status(201));", "pm.collectionVariables.set('abelWallet', pm.response.json().wallet.id);"] } }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"email\":\"abel{{runId}}@example.com\",\"password\":\"StrongPass123\"}" },
+        "url": "{{baseUrl}}/api/v1/auth/register"
+      }
+    },
+    {
+      "name": "03 Register Sara",
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('201', () => pm.response.to.have.status(201));", "pm.collectionVariables.set('saraWallet', pm.response.json().wallet.id);"] } }],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"email\":\"sara{{runId}}@example.com\",\"password\":\"StrongPass123\"}" },
+        "url": "{{baseUrl}}/api/v1/auth/register"
+      }
+    },
+    {
+      "name": "04 Login Abel",
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('200', () => pm.response.to.have.status(200));", "pm.collectionVariables.set('abelToken', pm.response.json().access_token);"] } }],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"email\":\"abel{{runId}}@example.com\",\"password\":\"StrongPass123\"}" },
+        "url": "{{baseUrl}}/api/v1/auth/login"
+      }
+    },
+    {
+      "name": "05 Login Sara",
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('200', () => pm.response.to.have.status(200));", "pm.collectionVariables.set('saraToken', pm.response.json().access_token);"] } }],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"email\":\"sara{{runId}}@example.com\",\"password\":\"StrongPass123\"}" },
+        "url": "{{baseUrl}}/api/v1/auth/login"
+      }
+    },
+    {
+      "name": "06 Fund Abel 1000.00 ETB (dev only)",
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('200', () => pm.response.to.have.status(200));", "pm.test('balance 100000', () => pm.expect(pm.response.json().balance_minor).to.eql(100000));"] } }],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }, { "key": "Authorization", "value": "Bearer {{abelToken}}" }],
+        "body": { "mode": "raw", "raw": "{\"amount_minor\":100000}" },
+        "url": "{{baseUrl}}/api/v1/dev/fund"
+      }
+    },
+    {
+      "name": "07 Transfer Abel to Sara 250.00 ETB",
+      "event": [
+        { "listen": "prerequest", "script": { "type": "text/javascript", "exec": ["pm.collectionVariables.set('idemKey', pm.variables.replaceIn('{{$guid}}'));"] } },
+        { "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('201', () => pm.response.to.have.status(201));", "pm.test('COMPLETED', () => pm.expect(pm.response.json().status).to.eql('COMPLETED'));", "pm.collectionVariables.set('transferId', pm.response.json().id);"] } }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }, { "key": "Authorization", "value": "Bearer {{abelToken}}" }, { "key": "Idempotency-Key", "value": "{{idemKey}}" }],
+        "body": { "mode": "raw", "raw": "{\"receiver_wallet_id\":\"{{saraWallet}}\",\"amount_minor\":25000,\"currency\":\"ETB\"}" },
+        "url": "{{baseUrl}}/api/v1/transfers"
+      }
+    },
+    {
+      "name": "08 RETRY same key (no second transfer)",
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('201', () => pm.response.to.have.status(201));", "pm.test('same transfer id', () => pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('transferId')));", "pm.test('replay header', () => pm.expect(pm.response.headers.get('Idempotent-Replayed')).to.eql('true'));"] } }],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }, { "key": "Authorization", "value": "Bearer {{abelToken}}" }, { "key": "Idempotency-Key", "value": "{{idemKey}}" }],
+        "body": { "mode": "raw", "raw": "{\"receiver_wallet_id\":\"{{saraWallet}}\",\"amount_minor\":25000,\"currency\":\"ETB\"}" },
+        "url": "{{baseUrl}}/api/v1/transfers"
+      }
+    },
+    {
+      "name": "09 Same key, DIFFERENT amount (conflict)",
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('409', () => pm.response.to.have.status(409));", "pm.test('code', () => pm.expect(pm.response.json().error.code).to.eql('IDEMPOTENCY_CONFLICT'));"] } }],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }, { "key": "Authorization", "value": "Bearer {{abelToken}}" }, { "key": "Idempotency-Key", "value": "{{idemKey}}" }],
+        "body": { "mode": "raw", "raw": "{\"receiver_wallet_id\":\"{{saraWallet}}\",\"amount_minor\":99999,\"currency\":\"ETB\"}" },
+        "url": "{{baseUrl}}/api/v1/transfers"
+      }
+    },
+    {
+      "name": "10 Abel balance (must be 75000, moved once)",
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('200', () => pm.response.to.have.status(200));", "pm.test('75000', () => pm.expect(pm.response.json().balance_minor).to.eql(75000));"] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{abelToken}}" }],
+        "url": "{{baseUrl}}/api/v1/wallets/{{abelWallet}}/balance"
+      }
+    },
+    {
+      "name": "11 Insufficient funds",
+      "event": [
+        { "listen": "prerequest", "script": { "type": "text/javascript", "exec": ["pm.collectionVariables.set('idemKey2', pm.variables.replaceIn('{{$guid}}'));"] } },
+        { "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('422', () => pm.response.to.have.status(422));", "pm.test('code', () => pm.expect(pm.response.json().error.code).to.eql('INSUFFICIENT_FUNDS'));"] } }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }, { "key": "Authorization", "value": "Bearer {{abelToken}}" }, { "key": "Idempotency-Key", "value": "{{idemKey2}}" }],
+        "body": { "mode": "raw", "raw": "{\"receiver_wallet_id\":\"{{saraWallet}}\",\"amount_minor\":999999999,\"currency\":\"ETB\"}" },
+        "url": "{{baseUrl}}/api/v1/transfers"
+      }
+    },
+    {
+      "name": "12 Missing Idempotency-Key",
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('400', () => pm.response.to.have.status(400));", "pm.test('code', () => pm.expect(pm.response.json().error.code).to.eql('IDEMPOTENCY_KEY_REQUIRED'));"] } }],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }, { "key": "Authorization", "value": "Bearer {{abelToken}}" }],
+        "body": { "mode": "raw", "raw": "{\"receiver_wallet_id\":\"{{saraWallet}}\",\"amount_minor\":100,\"currency\":\"ETB\"}" },
+        "url": "{{baseUrl}}/api/v1/transfers"
+      }
+    },
+    {
+      "name": "13 Sara reads Abel's wallet (forbidden)",
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('403', () => pm.response.to.have.status(403));", "pm.test('code', () => pm.expect(pm.response.json().error.code).to.eql('FORBIDDEN'));"] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{saraToken}}" }],
+        "url": "{{baseUrl}}/api/v1/wallets/{{abelWallet}}/balance"
+      }
+    },
+    {
+      "name": "14 Abel history (SENT)",
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('200', () => pm.response.to.have.status(200));", "const items = pm.response.json().items;", "pm.test('one item, SENT', () => { pm.expect(items.length).to.eql(1); pm.expect(items[0].direction).to.eql('SENT'); });"] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{abelToken}}" }],
+        "url": "{{baseUrl}}/api/v1/transfers?limit=20"
+      }
+    },
+    {
+      "name": "15 Sara history (RECEIVED)",
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('200', () => pm.response.to.have.status(200));", "const items = pm.response.json().items;", "pm.test('one item, RECEIVED', () => { pm.expect(items.length).to.eql(1); pm.expect(items[0].direction).to.eql('RECEIVED'); });"] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{saraToken}}" }],
+        "url": "{{baseUrl}}/api/v1/transfers"
+      }
+    },
+    {
+      "name": "16 Sara gets the transfer details",
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('200', () => pm.response.to.have.status(200));"] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{saraToken}}" }],
+        "url": "{{baseUrl}}/api/v1/transfers/{{transferId}}"
+      }
+    }
+  ]
+}
