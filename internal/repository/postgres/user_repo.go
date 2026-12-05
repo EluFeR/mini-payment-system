@@ -25,10 +25,10 @@ func (r *UserRepo) CreateUserWithWallet(ctx context.Context, email, passwordHash
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return domain.User{}, domain.Wallet{}, err
-	}  
+	}
 	defer tx.Rollback(ctx) // does nothing if we already committed
 
-	var u domain.User                                 
+	var u domain.User
 	err = tx.QueryRow(ctx,
 		`INSERT INTO users (email, password_hash)
 		 VALUES ($1, $2)

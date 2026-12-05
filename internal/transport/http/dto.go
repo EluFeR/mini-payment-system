@@ -52,6 +52,7 @@ func toTransferItemDTO(t domain.Transfer) transferItemDTO {
 		CreatedAt:   t.CreatedAt.UTC(),
 	}
 }
+
 type createTransferRequest struct {
 	ReceiverWalletID string `json:"receiver_wallet_id"`
 	AmountMinor      int64  `json:"amount_minor"`

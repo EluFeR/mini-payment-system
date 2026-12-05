@@ -43,6 +43,7 @@ func (h *TransferHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	response.JSON(w, http.StatusCreated, toTransferDTO(t))
 }
+
 // Get: GET /api/v1/transfers/{id}
 func (h *TransferHandler) Get(w http.ResponseWriter, r *http.Request) {
 	userID, ok := currentUser(w, r)

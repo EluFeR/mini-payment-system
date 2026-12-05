@@ -17,18 +17,27 @@ import (
 
 var counter atomic.Int64
 
-// Pool connects to the real database. If it is not reachable, the test is SKIPPED.
+// Pool connects to the real database.
+// If REQUIRE_DB=1, a missing database FAILS the test. Otherwise the test is skipped.
 func Pool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	_ = godotenv.Load("../../.env") // tests run inside tests/integration
+	required := os.Getenv("REQUIRE_DB") == "1"
+
 	url := os.Getenv("DATABASE_URL")
 	if url == "" {
+		if required {
+			t.Fatal("DATABASE_URL is not set (REQUIRE_DB=1)")
+		}
 		t.Skip("DATABASE_URL is not set")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	pool, err := postgres.NewPool(ctx, url)
 	if err != nil {
+		if required {
+			t.Fatalf("database not reachable: %v", err)
+		}
 		t.Skipf("database not reachable: %v", err)
 	}
 	t.Cleanup(pool.Close)
@@ -109,6 +118,23 @@ func ReconcileMismatches(t *testing.T, pool *pgxpool.Pool) int64 {
 		   LEFT JOIN ledger_entries e ON e.wallet_id = w.id
 		   GROUP BY w.id, w.balance_minor
 		   HAVING w.balance_minor <> COALESCE(SUM(e.amount_minor), 0)
+		 ) x`).Scan(&v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// UnbalancedLedgerTransactions counts ledger transactions whose entries do not add up to 0. It must be 0.
+func UnbalancedLedgerTransactions(t *testing.T, pool *pgxpool.Pool) int64 {
+	t.Helper()
+	var v int64
+	err := pool.QueryRow(context.Background(),
+		`SELECT COUNT(*) FROM (
+		   SELECT ledger_transaction_id
+		   FROM ledger_entries
+		   GROUP BY ledger_transaction_id
+		   HAVING SUM(amount_minor) <> 0
 		 ) x`).Scan(&v)
 	if err != nil {
 		t.Fatal(err)
