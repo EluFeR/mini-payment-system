@@ -1,4 +1,3 @@
-
 # Design Decisions
 
 ## 1. Project Scope
@@ -30,7 +29,8 @@ The system uses fake money only. It does not connect to real banks, payment netw
 - The saved wallet balance is a transactionally maintained cached balance.
 - Every successful money movement is also recorded in the ledger.
 - Wallet balance changes and ledger postings happen in the same database transaction.
-- A reconciliation check compares the saved wallet balance with the sum of its ledger entries.
+- A reconciliation check (docs/reconcile.sql) compares the saved wallet balance with the sum of its ledger entries.
+- The system wallet is the only wallet allowed to have a negative balance. It has the fixed ID `00000000-0000-0000-0000-000000000001`.
 
 ## 5. Ledger
 
@@ -50,7 +50,7 @@ The system uses fake money only. It does not connect to real banks, payment netw
 - Email is used as the login identifier.
 - Passwords are hashed using bcrypt.
 - Plain-text passwords are never stored.
-- JWT is used for authentication.
+- JWT (HS256) is used for authentication, with claims sub, iss, iat and exp.
 - Tokens expire after 15 minutes.
 - The JWT signing secret is loaded from environment configuration.
 - Authenticated endpoints are protected by middleware.
@@ -75,10 +75,11 @@ The system uses fake money only. It does not connect to real banks, payment netw
 
 - A successful transfer is processed inside one PostgreSQL database transaction.
 - The transfer record, sender debit, receiver credit, ledger postings, and idempotency outcome must commit together.
-- Both wallets are locked during a transfer.
-- Wallets are locked in a consistent order to reduce deadlock risk.
-- A wallet must never become negative due to concurrent requests.
-- Concurrent transfer attempts are tested.
+- Both wallets are locked during a transfer (SELECT ... FOR UPDATE).
+- Wallets are locked in a consistent order (ORDER BY id) to prevent deadlocks.
+- A wallet must never become negative due to concurrent requests. A database CHECK constraint is a second safety net.
+- Isolation level: PostgreSQL's default READ COMMITTED. Correctness comes from explicit row locks and database constraints.
+- Concurrent transfer attempts are tested (50 simultaneous transfers, and opposite transfers for deadlocks).
 
 ## 9. Idempotency
 
@@ -93,6 +94,7 @@ The system uses fake money only. It does not connect to real banks, payment netw
 - Only successful transfers save the key. A rejected attempt moved no money, so retrying it is safe.
 - The saved answer is committed in the same transaction as the money movement.
 - A replay returns the original answer with status 201 and the header Idempotent-Replayed: true.
+- Limitation: idempotency records do not expire. A real system would delete old ones.
 
 ## 10. Failed Transfers and Errors
 
@@ -102,6 +104,8 @@ The system uses stable error codes:
 - INSUFFICIENT_FUNDS
 - WALLET_BLOCKED
 - IDEMPOTENCY_CONFLICT
+- CURRENCY_MISMATCH
+- SELF_TRANSFER_NOT_ALLOWED
 
 Failed business attempts are recorded separately from successful financial postings.
 
@@ -111,10 +115,10 @@ Database errors must roll back the database transaction.
 
 ## 11. Simulated Funding
 
-- Test users receive simulated funds through seed data or a protected development-only funding mechanism.
+- Test users receive simulated funds through seed data (seeds/seed.sql) or a protected development-only funding endpoint.
 - Funding is never available as an unrestricted public customer endpoint.
 - Funding operations must also create balanced ledger postings.
-- The development-only funding mechanism must be disabled outside development.
+- The development-only funding endpoint is not registered outside development, and the service refuses too.
 
 ## 12. Technology Stack
 
@@ -134,17 +138,20 @@ Database errors must roll back the database transaction.
 ## 13. Important Financial Rules
 
 1. Money must never be represented using floating-point types.
-2. A wallet must never have a negative balance.
+2. A user wallet must never have a negative balance.
 3. A completed transfer must have balanced ledger entries.
 4. A transfer must either complete fully or make no financial changes.
 5. Repeated transfer requests must not cause duplicate payments.
 6. Posted ledger entries must not be modified or deleted.
 7. All financial operations must be traceable.
+
 ## 14. Ledger protection
+
 - Database triggers refuse UPDATE, DELETE and TRUNCATE on ledger_transactions and ledger_entries.
 - Corrections must be new reversal transactions.
 
 ## 15. Rate limiting and limits
+
 - In-memory limiter per IP address (the real connection address, not X-Forwarded-For, which can be faked).
 - 120 requests per minute for everything, 20 per minute for register and login.
 - Set with RATE_LIMIT_PER_MINUTE and AUTH_RATE_LIMIT_PER_MINUTE.
